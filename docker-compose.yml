@@ -1,0 +1,37 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      PASSWORD_HASH: ${PASSWORD_HASH:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      SMTP_HELO: ${SMTP_HELO:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_ENABLED: ${SMTP_ENABLED:-false}
+      DNS_SERVERS: ${DNS_SERVERS:-}
+      TRUST_PROXY: "true"
+      SECURE_COOKIES: "true"
+    volumes:
+      - inboxiq-data:/data
+    expose:
+      - "3001"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - app
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  inboxiq-data:
+  caddy-data:
+  caddy-config:

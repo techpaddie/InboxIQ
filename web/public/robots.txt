@@ -1,0 +1,12 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /login
+Disallow: /check
+Disallow: /extract
+Disallow: /bulk
+Disallow: /history
+Disallow: /jobs
+Disallow: /settings
+
+Sitemap: /sitemap.xml
