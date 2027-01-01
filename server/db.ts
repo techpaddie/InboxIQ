@@ -87,6 +87,13 @@ export class Store {
     this.db = new DatabaseSync(file);
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;');
     this.db.exec(SCHEMA);
+    this.migrate();
+  }
+
+  private migrate() {
+    const cols = (table: string) => new Set(this.all(`PRAGMA table_info(${table})`).map((r) => r.name as string));
+    if (!cols('sessions').has('owner')) this.db.exec("ALTER TABLE sessions ADD COLUMN owner TEXT NOT NULL DEFAULT 'local'");
+    if (!cols('jobs').has('owner')) this.db.exec("ALTER TABLE jobs ADD COLUMN owner TEXT NOT NULL DEFAULT ''");
   }
 
   close() { this.db.close(); }
@@ -108,20 +115,23 @@ export class Store {
     this.run('INSERT INTO kv(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, JSON.stringify(value));
   }
 
-  addSession(id: string, expires: number, fp: string) {
+  addSession(id: string, expires: number, fp: string, owner = 'local') {
     this.run('DELETE FROM sessions WHERE expires < ?', Date.now());
-    this.run('INSERT INTO sessions VALUES(?, ?, ?)', id, expires, fp);
+    this.run('INSERT INTO sessions(id, expires, fingerprint, owner) VALUES(?, ?, ?, ?)', id, expires, fp, owner);
   }
   hasSession(id: string, fp: string) {
     return !!this.get('SELECT 1 FROM sessions WHERE id = ? AND expires > ? AND fingerprint = ?', id, Date.now(), fp);
   }
+  sessionOwner(id: string): string | undefined {
+    return this.get('SELECT owner FROM sessions WHERE id = ? AND expires > ?', id, Date.now())?.owner;
+  }
   deleteSession(id: string) { this.run('DELETE FROM sessions WHERE id = ?', id); }
 
-  createJob(name: string, mode: CheckMode, rows: { original: string; email: string; duplicate: boolean }[]): number {
+  createJob(name: string, mode: CheckMode, rows: { original: string; email: string; duplicate: boolean }[], owner = ''): number {
     return this.tx(() => {
       const id = Number(this.run(
-        "INSERT INTO jobs(name, mode, status, total, created_at, cleaning) VALUES(?, ?, 'queued', ?, ?, ?)",
-        name, mode, rows.length, new Date().toISOString(), JSON.stringify(DEFAULT_CLEANING),
+        "INSERT INTO jobs(name, mode, status, total, created_at, cleaning, owner) VALUES(?, ?, 'queued', ?, ?, ?, ?)",
+        name, mode, rows.length, new Date().toISOString(), JSON.stringify(DEFAULT_CLEANING), owner,
       ).lastInsertRowid);
       const ins = this.db.prepare('INSERT INTO results(job_id, row_num, original, email, duplicate) VALUES(?, ?, ?, ?, ?)');
       rows.forEach((r, i) => ins.run(id, i + 1, r.original, r.email, r.duplicate ? 1 : 0));
@@ -143,11 +153,22 @@ export class Store {
     };
   }
 
-  getJob(id: number): Job | undefined {
+  getJob(id: number, owner?: string): Job | undefined {
     const r = this.get('SELECT * FROM jobs WHERE id = ?', id);
-    return r ? this.toJob(r) : undefined;
+    if (!r) return undefined;
+    if (owner !== undefined && !this.owns(r.owner || '', owner)) return undefined;
+    return this.toJob(r);
   }
-  listJobs(): Job[] { return this.all('SELECT * FROM jobs ORDER BY id DESC').map((r) => this.toJob(r)); }
+  listJobs(owner?: string): Job[] {
+    const rows = owner === undefined ? this.all('SELECT * FROM jobs ORDER BY id DESC')
+      : owner === 'local' ? this.all("SELECT * FROM jobs WHERE owner IN ('', 'local') ORDER BY id DESC")
+      : this.all('SELECT * FROM jobs WHERE owner = ? ORDER BY id DESC', owner);
+    return rows.map((r) => this.toJob(r));
+  }
+  private owns(jobOwner: string, owner: string) {
+    if (owner === 'local') return jobOwner === '' || jobOwner === 'local';
+    return jobOwner === owner;
+  }
   nextJob(): Job | undefined {
     const r = this.get("SELECT * FROM jobs WHERE status IN ('queued','running') ORDER BY id LIMIT 1");
     return r ? this.toJob(r) : undefined;

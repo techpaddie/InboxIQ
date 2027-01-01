@@ -20,6 +20,8 @@ import { cacheControl, CSP, isSpaPath, publicOrigin, requestPath, requestProto, 
 declare module 'fastify' {
   interface FastifyRequest {
     inboxiqAuthed: boolean;
+    inboxiqOwner: string;
+    inboxiqLicenseError: string;
   }
 }
 
@@ -102,8 +104,8 @@ export async function buildApp(cfg: Config, store: Store, engine: Engine, opts: 
   registerAuth(app, store, cfg, opts.loginLimit);
 
   const body = (b: unknown): Body => (b && typeof b === 'object' ? (b as Body) : {});
-  const job = (id: string) => {
-    const j = /^\d+$/.test(id) ? store.getJob(Number(id)) : undefined;
+  const job = (req: { params: { id: string }; inboxiqOwner: string }) => {
+    const j = /^\d+$/.test(req.params.id) ? store.getJob(Number(req.params.id), req.inboxiqOwner || 'local') : undefined;
     if (!j) throw new HttpError(404, 'List not found');
     return j;
   };
@@ -144,7 +146,7 @@ export async function buildApp(cfg: Config, store: Store, engine: Engine, opts: 
     return extractFromText(content);
   });
 
-  app.get('/api/jobs', async () => store.listJobs().map((j) => runner.withEta(j)));
+  app.get('/api/jobs', async (req) => store.listJobs(req.inboxiqOwner || 'local').map((j) => runner.withEta(j)));
 
   app.post('/api/jobs', async (req, reply) => {
     const b = body(req.body);
@@ -159,23 +161,23 @@ export async function buildApp(cfg: Config, store: Store, engine: Engine, opts: 
       if (!c.ok) throw bad(c.detail);
     }
     const name = str(b.name).trim().slice(0, 120) || str(b.filename).slice(0, 120) || `Pasted list ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`;
-    const id = store.createJob(name, m, rows);
+    const id = store.createJob(name, m, rows, req.inboxiqOwner || 'local');
     runner.start();
     reply.code(201);
     return runner.withEta(store.getJob(id)!);
   });
 
-  app.get<IdReq>('/api/jobs/:id', async (req) => runner.withEta(job(req.params.id)));
+  app.get<IdReq>('/api/jobs/:id', async (req) => runner.withEta(job(req)));
 
   app.post<IdReq>('/api/jobs/:id/cancel', async (req) => {
-    const j = job(req.params.id);
+    const j = job(req);
     if (j.status !== 'running' && j.status !== 'queued') throw new HttpError(409, 'This job is not running');
     runner.cancel(j.id);
     return store.getJob(j.id);
   });
 
   app.post<IdReq>('/api/jobs/:id/resume', async (req) => {
-    const j = job(req.params.id);
+    const j = job(req);
     if (j.status !== 'cancelled' && j.status !== 'failed') throw new HttpError(409, 'Only cancelled or failed jobs can be resumed');
     mode(j.mode);
     store.setJobStatus(j.id, 'queued');
@@ -184,29 +186,29 @@ export async function buildApp(cfg: Config, store: Store, engine: Engine, opts: 
   });
 
   app.delete<IdReq>('/api/jobs/:id', async (req) => {
-    const j = job(req.params.id);
+    const j = job(req);
     if (j.status === 'running' || j.status === 'queued') runner.cancel(j.id);
     store.deleteJob(j.id);
     return { ok: true };
   });
 
   app.get<IdReq>('/api/jobs/:id/results', async (req) => {
-    const j = job(req.params.id);
+    const j = job(req);
     const f = readFilter(req.query);
     const pageSize = Math.min(200, Math.max(1, Math.floor(Number(req.query.pageSize)) || 50));
     const page = Math.max(1, Math.floor(Number(req.query.page)) || 1);
     return { rows: store.results(j, f, pageSize, (page - 1) * pageSize), total: store.countResults(j, f), page, pageSize };
   });
 
-  app.get<IdReq>('/api/jobs/:id/cleaning', async (req) => store.cleaningSummary(job(req.params.id)));
+  app.get<IdReq>('/api/jobs/:id/cleaning', async (req) => store.cleaningSummary(job(req)));
   app.put<IdReq>('/api/jobs/:id/cleaning', async (req) => {
-    const j = job(req.params.id);
+    const j = job(req);
     j.cleaning = normalizeRules(req.body, j.cleaning);
     store.setCleaning(j.id, j.cleaning);
     return { rules: j.cleaning, summary: store.cleaningSummary(j) };
   });
 
-  app.get<IdReq>('/api/jobs/:id/esp', async (req) => store.espReport(job(req.params.id), !!readFilter(req.query).cleaned));
+  app.get<IdReq>('/api/jobs/:id/esp', async (req) => store.espReport(job(req), !!readFilter(req.query).cleaned));
 
   const send = (reply: FastifyReply, kind: string, name: string, suffix: string, b: Body, format: ExportFormat, header: boolean, content: string) => {
     store.setKv(`export:${kind}`, { format, fields: b.fields, header } satisfies ExportPrefs);
@@ -221,7 +223,7 @@ export async function buildApp(cfg: Config, store: Store, engine: Engine, opts: 
   };
 
   app.post<IdReq>('/api/jobs/:id/export', async (req, reply) => {
-    const j = job(req.params.id);
+    const j = job(req);
     const b = body(req.body);
     const fmt = format(b);
     const fields = selectFields(RESULT_FIELDS, b.fields);
@@ -238,7 +240,7 @@ export async function buildApp(cfg: Config, store: Store, engine: Engine, opts: 
   });
 
   app.post<IdReq>('/api/jobs/:id/esp/export', async (req, reply) => {
-    const j = job(req.params.id);
+    const j = job(req);
     const b = body(req.body);
     const fmt = format(b);
     const fields = selectFields(ESP_FIELDS, b.fields);

@@ -1,4 +1,5 @@
 import { mkdtempSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -17,6 +18,7 @@ beforeAll(async () => {
     production: true, host: '127.0.0.1', port: 0, dataDir: '', passwordHash: await hashPassword('correct horse battery'),
     sessionSecret: 'x'.repeat(40), secureCookies: true, trustProxy: false, smtpHelo: '', smtpFrom: '',
     smtpEnabledDefault: false, dnsServers: [], webDir: '/nonexistent',
+    sparkmailerApiUrl: '', sparkmailerCookieDomain: '', sparkmailerActivateUrl: 'https://www.sparkmailr.app/activate',
   };
 });
 
@@ -40,6 +42,10 @@ async function setup(store = new Store(':memory:'), engine = new Engine(fakeDns(
 describe('auth', () => {
   it('requires a password in production', () => {
     expect(() => loadConfig({ NODE_ENV: 'production' })).toThrow(/PASSWORD_HASH/);
+  });
+  it('allows SparkMailer auth in production without a local password', () => {
+    const loaded = loadConfig({ NODE_ENV: 'production', SESSION_SECRET: 'x'.repeat(40), SPARKMAILER_API_URL: 'http://api:4000', DATA_DIR: cfg.dataDir || undefined });
+    expect(loaded.sparkmailerApiUrl).toBe('http://api:4000');
   });
   it('protects data routes', async () => {
     const { app, call, res } = await setup();
@@ -193,5 +199,72 @@ describe('seo and headers', () => {
     const spa = await app.inject({ method: 'GET', url: '/extract' });
     expect(spa.statusCode).toBe(200);
     await app.close();
+  });
+});
+
+describe('sparkmailer auth', () => {
+  it('signs in licensed users and accepts the SSO cookie', async () => {
+    const users = new Map([['sso-token', { id: 'user-1', email: 'pat@acme.io', role: 'USER', licenseId: 'lic-1' }]]);
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c as Buffer));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+        if (req.url === '/api/auth/login') {
+          if (body.email === 'pat@acme.io' && body.password === 'spark-pass') {
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Set-Cookie': 'sparkmailer_sso=sso-token; Path=/' });
+            res.end(JSON.stringify({ user: users.get('sso-token') }));
+            return;
+          }
+          if (body.email === 'nolice@acme.io') {
+            res.writeHead(403, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'An active license is required. Activate a license to use SparkMailer and InboxIQ.' }));
+            return;
+          }
+          res.writeHead(401, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Invalid email or password' }));
+          return;
+        }
+        if (req.url === '/api/auth/sso/verify') {
+          const token = body.token || String(req.headers.cookie || '').split('sparkmailer_sso=')[1];
+          const user = users.get(token);
+          if (!user) {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'Not signed in' }));
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ user }));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const sparkCfg = { ...cfg, passwordHash: '', sparkmailerApiUrl: `http://127.0.0.1:${port}` };
+    const app = await buildApp(sparkCfg, new Store(':memory:'), new Engine(fakeDns()));
+    await app.ready();
+
+    expect((await app.inject({ method: 'GET', url: '/api/session' })).json()).toMatchObject({ authenticated: false, sparkmailer: true });
+    expect((await app.inject({ method: 'POST', url: '/api/login', payload: { email: 'pat@acme.io', password: 'wrong' } })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url: '/api/login', payload: { email: 'nolice@acme.io', password: 'spark-pass' } })).statusCode).toBe(403);
+
+    const login = await app.inject({ method: 'POST', url: '/api/login', payload: { email: 'pat@acme.io', password: 'spark-pass' } });
+    expect(login.statusCode).toBe(200);
+    const sessionCookie = login.cookies.find((c) => c.name === 'inboxiq_session');
+    expect(sessionCookie).toBeTruthy();
+    const authed = await app.inject({ method: 'GET', url: '/api/jobs', headers: { cookie: `inboxiq_session=${sessionCookie!.value}` } });
+    expect(authed.statusCode).toBe(200);
+
+    const sso = await app.inject({ method: 'GET', url: '/api/session', headers: { cookie: 'sparkmailer_sso=sso-token' } });
+    expect(sso.json()).toMatchObject({ authenticated: true, sparkmailer: true });
+    const ssoSession = sso.cookies.find((c) => c.name === 'inboxiq_session');
+    expect(ssoSession).toBeTruthy();
+    expect((await app.inject({ method: 'GET', url: '/api/jobs', headers: { cookie: `inboxiq_session=${ssoSession!.value}` } })).statusCode).toBe(200);
+
+    await app.close();
+    await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
   });
 });

@@ -16,20 +16,23 @@ import Landing from './pages/Landing';
 import NotFound from './pages/NotFound';
 import SettingsPage from './pages/Settings';
 
-type Session = { authenticated: boolean; needsSetup: boolean };
+type Session = { authenticated: boolean; needsSetup: boolean; sparkmailer?: boolean; activateUrl?: string; licenseError?: string };
 
 const SPARKMAILR = 'https://www.sparkmailr.app';
 const APP_PATHS = new Set(['/', '/check', '/extract', '/bulk', '/history', '/settings']);
 
-function Login({ setup, onDone }: { setup: boolean; onDone: () => void }) {
+function Login({ setup, sparkmailer, activateUrl, licenseError, onDone }: { setup: boolean; sparkmailer?: boolean; activateUrl?: string; licenseError?: string; onDone: () => void }) {
+  const [email, setEmail] = useState('');
   const [pw, setPw] = useState('');
-  const [error, setError] = useState('');
+  const [error, setError] = useState(licenseError || '');
   const [busy, setBusy] = useState(false);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true); setError('');
-    try { await api.post(setup ? '/setup' : '/login', { password: pw }); onDone(); }
-    catch (err) { setError(errMsg(err)); setBusy(false); }
+    try {
+      await api.post(setup ? '/setup' : '/login', sparkmailer ? { email, password: pw } : { password: pw });
+      onDone();
+    } catch (err) { setError(errMsg(err)); setBusy(false); }
   };
   return (
     <main className="login">
@@ -43,13 +46,17 @@ function Login({ setup, onDone }: { setup: boolean; onDone: () => void }) {
         <form className="card accent stack" onSubmit={submit}>
           <div>
             <h1>{setup ? 'Create a password' : 'Sign in'}</h1>
-            <p className="muted small">{setup ? 'Choose a password of at least 10 characters for this local installation.' : 'Enter your password to continue.'}</p>
+            <p className="muted small">{setup ? 'Choose a password of at least 10 characters for this local installation.' : sparkmailer ? 'Use your SparkMailer email and password. An active license is required.' : 'Enter your password to continue.'}</p>
           </div>
+          {sparkmailer && <label className="field">Email
+            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required autoFocus />
+          </label>}
           <label className="field">Password
-            <input type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete={setup ? 'new-password' : 'current-password'} minLength={setup ? 10 : undefined} required autoFocus />
+            <input type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete={setup ? 'new-password' : 'current-password'} minLength={setup ? 10 : undefined} required autoFocus={!sparkmailer} />
           </label>
           <ErrorNote error={error} />
           <button className="btn primary" disabled={busy}>{busy && <Spinner />}{setup ? 'Create password' : 'Sign in'}</button>
+          {sparkmailer && <p className="muted small" style={{ textAlign: 'center' }}>Need a license? <a href={activateUrl || `${SPARKMAILR}/activate`} target="_blank" rel="noreferrer">Activate SparkMailer</a></p>}
           <p className="muted small" style={{ textAlign: 'center' }}>A <a href={SPARKMAILR} target="_blank" rel="noreferrer">SparkMailer</a> product</p>
         </form>
         {!setup && <p className="muted small" style={{ textAlign: 'center' }}><AppLink href="/">Back to InboxIQ</AppLink></p>}
@@ -100,9 +107,9 @@ export default function App() {
   if (!session) return <main className="center"><Ambient /><Spinner /></main>;
   if (session.needsSetup) return <Login setup onDone={load} />;
   if (!session.authenticated) {
-    if (path === '/') return <Landing />;
-    if (path === '/login') return <Login setup={false} onDone={load} />;
-    return <Login setup={false} onDone={load} />;
+    const login = <Login setup={false} sparkmailer={session.sparkmailer} activateUrl={session.activateUrl} licenseError={session.licenseError} onDone={load} />;
+    if (path === '/' && !session.licenseError) return <Landing />;
+    return login;
   }
 
   const jobId = path.startsWith('/jobs/') ? path.slice(6) : '';
