@@ -49,6 +49,12 @@ const PRIVATE: Record<string, SeoPage> = {
     robots: 'noindex,nofollow',
     canonicalPath: '/settings',
   },
+  '/profile': {
+    title: 'Profile — InboxIQ',
+    description: 'Review the SparkMailer account signed in to InboxIQ.',
+    robots: 'noindex,nofollow',
+    canonicalPath: '/profile',
+  },
 };
 
 export function seoFor(path: string, authenticated: boolean): SeoPage {

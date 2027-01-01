@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { History, ListChecks, LogOut, MailCheck, Menu, ScanSearch, Settings as SettingsIcon, X } from 'lucide-react';
+import { History, ListChecks, MailCheck, Menu, ScanSearch, Settings as SettingsIcon, UserRound, X } from 'lucide-react';
 import type { Settings } from '../../shared/types';
 import { api, errMsg, onUnauthorized } from './api';
 import Ambient from './Ambient';
@@ -15,11 +15,12 @@ import JobPage from './pages/Job';
 import Landing from './pages/Landing';
 import NotFound from './pages/NotFound';
 import SettingsPage from './pages/Settings';
+import ProfilePage, { profileInitials, type ProfileUser } from './pages/Profile';
 
-type Session = { authenticated: boolean; needsSetup: boolean; sparkmailer?: boolean; activateUrl?: string; licenseError?: string };
+type Session = { authenticated: boolean; needsSetup: boolean; sparkmailer?: boolean; activateUrl?: string; licenseError?: string; user?: ProfileUser | null };
 
 const SPARKMAILR = 'https://www.sparkmailr.app';
-const APP_PATHS = new Set(['/', '/check', '/extract', '/bulk', '/history', '/settings']);
+const APP_PATHS = new Set(['/', '/check', '/extract', '/bulk', '/history', '/settings', '/profile']);
 
 function Login({ setup, sparkmailer, activateUrl, licenseError, onDone }: { setup: boolean; sparkmailer?: boolean; activateUrl?: string; licenseError?: string; onDone: () => void }) {
   const [email, setEmail] = useState('');
@@ -121,6 +122,9 @@ export default function App() {
     { to: '/history', label: 'History', icon: History, on: path === '/history' || path.startsWith('/jobs/') },
     { to: '/settings', label: 'Settings', icon: SettingsIcon, on: path === '/settings' },
   ];
+  const logout = () => api.post('/logout').finally(() => { load(); navigate('/'); });
+  const profileOn = path === '/profile';
+  const displayName = session.user?.name?.trim() || 'My profile';
 
   return (
     <div className="app">
@@ -130,7 +134,10 @@ export default function App() {
           {menu ? <X size={22} /> : <Menu size={22} />}
         </button>
         <AppLink href="/" className="plain"><Logo /></AppLink>
-        <ThemeToggle compact />
+        <div className="topbar-end">
+          <ThemeToggle compact />
+          <AppLink href="/profile" className="profile-avatar" title={displayName}>{profileInitials(session.user)}</AppLink>
+        </div>
       </header>
       <div className="shell">
         {menu && <button className="scrim" type="button" aria-label="Close menu" onClick={() => setMenu(false)} />}
@@ -146,11 +153,22 @@ export default function App() {
           <div className="sidebar-foot">
             <ThemeToggle />
             <a className="ecosystem" href={SPARKMAILR} target="_blank" rel="noreferrer">Part of SparkMailer</a>
-            <button className="signout" onClick={() => api.post('/logout').finally(() => { load(); navigate('/'); })} title="Sign out"><LogOut size={20} /><span>Sign out</span></button>
+            <div className={`profile-card${profileOn ? ' active' : ''}`}>
+              <AppLink href="/profile" className="profile-main" current={profileOn} title="Open profile">
+                <span className="profile-avatar">{profileInitials(session.user)}</span>
+                <span className="profile-meta">
+                  <strong>{displayName}</strong>
+                  {session.user?.email && <small>{session.user.email}</small>}
+                  <span className="profile-open"><UserRound size={14} /> Open profile</span>
+                </span>
+              </AppLink>
+              <button className="profile-logout" type="button" onClick={logout}>Log out</button>
+            </div>
           </div>
         </aside>
         <main className="content">
           {!known ? <NotFound home="/" />
+            : path === '/profile' ? <div className="page" key={path}><ProfilePage user={session.user} onLogout={logout} /></div>
             : !settings ? <Spinner />
             : <div className="page" key={path}>
               {path === '/extract' ? <ExtractPage settings={settings} />

@@ -204,7 +204,7 @@ describe('seo and headers', () => {
 
 describe('sparkmailer auth', () => {
   it('signs in licensed users and accepts the SSO cookie', async () => {
-    const users = new Map([['sso-token', { id: 'user-1', email: 'pat@acme.io', role: 'USER', licenseId: 'lic-1' }]]);
+    const users = new Map([['sso-token', { id: 'user-1', email: 'pat@acme.io', name: 'Pat Lee', role: 'USER', licenseId: 'lic-1' }]]);
     const server = createServer((req, res) => {
       const chunks: Buffer[] = [];
       req.on('data', (c) => chunks.push(c as Buffer));
@@ -258,8 +258,11 @@ describe('sparkmailer auth', () => {
     const authed = await app.inject({ method: 'GET', url: '/api/jobs', headers: { cookie: `inboxiq_session=${sessionCookie!.value}` } });
     expect(authed.statusCode).toBe(200);
 
+    const ssoCookie = login.cookies.find((c) => c.name === 'sparkmailer_sso');
+    const loginSession = await app.inject({ method: 'GET', url: '/api/session', headers: { cookie: `inboxiq_session=${sessionCookie!.value}; sparkmailer_sso=${ssoCookie?.value || 'sso-token'}` } });
+    expect(loginSession.json()).toMatchObject({ authenticated: true, sparkmailer: true, user: { name: 'Pat Lee', email: 'pat@acme.io' } });
     const sso = await app.inject({ method: 'GET', url: '/api/session', headers: { cookie: 'sparkmailer_sso=sso-token' } });
-    expect(sso.json()).toMatchObject({ authenticated: true, sparkmailer: true });
+    expect(sso.json()).toMatchObject({ authenticated: true, sparkmailer: true, user: { name: 'Pat Lee', email: 'pat@acme.io' } });
     const ssoSession = sso.cookies.find((c) => c.name === 'inboxiq_session');
     expect(ssoSession).toBeTruthy();
     expect((await app.inject({ method: 'GET', url: '/api/jobs', headers: { cookie: `inboxiq_session=${ssoSession!.value}` } })).statusCode).toBe(200);

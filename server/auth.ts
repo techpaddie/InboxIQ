@@ -4,13 +4,16 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Config } from './config';
 import type { Store } from './db';
 import { bad, HttpError } from './errors';
-import { sparkLogin, sparkOwner, sparkVerifySso, SSO_COOKIE } from './sparkmailer';
+import { sparkLogin, sparkOwner, sparkVerifySso, SSO_COOKIE, type SparkUser } from './sparkmailer';
+
+export type SessionUser = { name: string | null; email: string };
 
 declare module 'fastify' {
   interface FastifyRequest {
     inboxiqAuthed: boolean;
     inboxiqOwner: string;
     inboxiqLicenseError: string;
+    inboxiqUser: SessionUser | null;
   }
 }
 
@@ -95,6 +98,11 @@ export function registerAuth(app: FastifyInstance, store: Store, cfg: Config, lo
     return { email, password };
   };
 
+  const profileKey = (owner: string) => `profile:${owner}`;
+  const publicUser = (user: SparkUser): SessionUser => ({ name: user.name?.trim() || null, email: user.email });
+  const rememberUser = (owner: string, user: SparkUser) => store.setKv(profileKey(owner), publicUser(user));
+  const cachedUser = (owner: string) => owner.startsWith('spark:') ? store.getKv<SessionUser>(profileKey(owner)) ?? null : null;
+
   const attachSso = async (req: FastifyRequest, reply: FastifyReply): Promise<string> => {
     if (!spark) return sessionOwner(req);
     const token = req.cookies[SSO_COOKIE];
@@ -118,6 +126,8 @@ export function registerAuth(app: FastifyInstance, store: Store, cfg: Config, lo
         return current.startsWith('spark:') ? '' : current;
       }
       const owner = sparkOwner(user.id);
+      rememberUser(owner, user);
+      req.inboxiqUser = publicUser(user);
       if (current !== owner) open(reply, owner);
       return owner;
     } catch (err) {
@@ -129,6 +139,7 @@ export function registerAuth(app: FastifyInstance, store: Store, cfg: Config, lo
         clearSso(reply);
         throw err;
       }
+      if (current) req.inboxiqUser = cachedUser(current);
       return current;
     }
   };
@@ -136,16 +147,20 @@ export function registerAuth(app: FastifyInstance, store: Store, cfg: Config, lo
   app.decorateRequest('inboxiqAuthed', false);
   app.decorateRequest('inboxiqOwner', '');
   app.decorateRequest('inboxiqLicenseError', '');
+  app.decorateRequest('inboxiqUser', null);
   app.addHook('onRequest', async (req, reply) => {
     const route = req.routeOptions.url ?? '';
     const path = req.url.split('?')[0];
+    req.inboxiqUser = null;
     if (spark && (route === '/api/session' || path === '/api/session')) {
       try {
         req.inboxiqOwner = await attachSso(req, reply);
         req.inboxiqAuthed = !!req.inboxiqOwner;
+        if (req.inboxiqAuthed && !req.inboxiqUser) req.inboxiqUser = cachedUser(req.inboxiqOwner);
       } catch (err) {
         req.inboxiqAuthed = false;
         req.inboxiqOwner = '';
+        req.inboxiqUser = null;
         if (err instanceof HttpError && err.statusCode === 403) req.inboxiqLicenseError = err.message;
         else throw err;
       }
@@ -176,13 +191,16 @@ export function registerAuth(app: FastifyInstance, store: Store, cfg: Config, lo
     sparkmailer: spark,
     activateUrl: spark ? cfg.sparkmailerActivateUrl : undefined,
     licenseError: req.inboxiqLicenseError || undefined,
+    user: req.inboxiqAuthed ? req.inboxiqUser : undefined,
   }));
 
   app.post('/api/login', limited, async (req, reply) => {
     if (spark) {
       const { email, password } = sparkCredentials(req);
       const result = await sparkLogin(cfg, email, password, clientIp(req));
-      open(reply, sparkOwner(result.user.id));
+      const owner = sparkOwner(result.user.id);
+      rememberUser(owner, result.user);
+      open(reply, owner);
       if (result.ssoToken) setSso(reply, result.ssoToken);
       return { ok: true };
     }
